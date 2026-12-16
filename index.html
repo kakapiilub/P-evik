@@ -63,6 +63,11 @@ textarea{width:100%;flex:1;min-height:200px;background:var(--deep);color:var(--i
 .done p{color:var(--mute);margin:0}
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 20px);transform:translateX(-50%);background:var(--ink);color:var(--deep);padding:10px 16px;border-radius:12px;font-size:15px;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.show{opacity:1}
+.keybox{position:fixed;inset:0;background:#000a;display:grid;place-items:end center;padding:16px;padding-bottom:calc(env(safe-area-inset-bottom) + 16px)}
+.keycard{background:var(--card);border-radius:20px;padding:20px;width:100%;max-width:520px}
+.keycard h2{margin:0 0 8px}.keycard p{color:var(--mute);margin:0 0 14px;font-size:15px}
+.keycard input{width:100%;background:var(--deep);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:14px;font:16px Figtree,system-ui,sans-serif}
+.keylink{color:var(--mute);font-size:14px;text-decoration:underline;margin-top:14px}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -83,6 +88,7 @@ textarea{width:100%;flex:1;min-height:200px;background:var(--deep);color:var(--i
   <section>
     <h2>Varasemad</h2>
     <div id="list"><p class="empty">Laen…</p></div>
+    <button class="keylink" id="keyLink">Hääle seaded (OpenAI võti)</button>
   </section>
 </main>
 
@@ -113,6 +119,14 @@ textarea{width:100%;flex:1;min-height:200px;background:var(--deep);color:var(--i
   </div>
 </main>
 
+<div class="keybox" id="keyBox" hidden>
+  <div class="keycard">
+    <h2>Hääle väljakirjutamine</h2>
+    <p>Kleebi siia oma OpenAI API võti. See jääb ainult sellesse telefoni.</p>
+    <input id="keyIn" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-…">
+    <div class="nav"><button class="btn" id="keyCancel">Hiljem</button><button class="btn pri" id="keySave">Salvesta</button></div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -180,7 +194,8 @@ $("micBtn").addEventListener("click", () => {
   if (listening){ dict.stop().catch(() => {}); return; }
   dict.start().catch(err => {
     const r = String(err?.message || err);
-    $("status").textContent = r.includes("not_granted") ? "Mikrofon pole lubatud. Saad kirjutada." : "Ei saanud alustada. Proovi uuesti.";
+    if (r.includes("no_key")){ $("status").textContent = "Lisa OpenAI võti, et hääl välja kirjutada."; return; }
+    $("status").textContent = r.includes("not_granted") ? "Mikrofon pole lubatud. Luba see Safari seadetes." : "Ei saanud alustada (" + r + ").";
   });
 });
 
@@ -210,33 +225,59 @@ $("list").addEventListener("click", async ev => {
 
 loadLocal();
 
+const KEY = "paevik-openai-key";
 function webDict(){
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return null;
-  let rec = null, cbP = () => {}, cbF = () => {}, cbS = () => {};
-  const d = {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return null;
+  let mr = null, chunks = [], stream = null, cbP = () => {}, cbF = () => {}, cbS = () => {}, timer = null;
+  const types = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
+  async function transcribe(blob){
+    const key = localStorage.getItem(KEY);
+    if (!key){ askKey(); throw new Error("no_key"); }
+    cbS({state:"busy"});
+    const ext = blob.type.includes("mp4") ? "mp4" : "webm";
+    const fd = new FormData();
+    fd.append("file", blob, "rec." + ext);
+    fd.append("model", "gpt-4o-transcribe");
+    fd.append("language", "et");
+    const r = await fetch("https://api.openai.com/v1/audio/transcriptions", { method:"POST", headers:{ Authorization:"Bearer " + key }, body: fd });
+    if (r.status === 401){ localStorage.removeItem(KEY); askKey(); throw new Error("bad_key"); }
+    if (!r.ok) throw new Error("http_" + r.status);
+    const j = await r.json();
+    cbF({text: j.text || ""});
+  }
+  return {
+    web: true,
     onPartial(f){ cbP = f; }, onFinal(f){ cbF = f; }, onState(f){ cbS = f; },
-    start(){
-      return new Promise((res, rej) => {
-        rec = new SR(); rec.lang = "et-EE"; rec.interimResults = true; rec.continuous = true;
-        rec.onstart = () => { cbS({state:"listening"}); res(); };
-        rec.onresult = ev => {
-          let interim = "";
-          for (let i = ev.resultIndex; i < ev.results.length; i++){
-            const r = ev.results[i];
-            if (r.isFinal) cbF({text: r[0].transcript}); else interim += r[0].transcript;
-          }
-          cbP({text: interim});
-        };
-        rec.onerror = e => { cbS({state:"idle"}); rej(new Error(e.error === "not-allowed" ? "not_granted" : e.error)); };
-        rec.onend = () => cbS({state:"idle"});
-        try { rec.start(); } catch (e) { rej(e); }
-      });
+    async start(){
+      if (!localStorage.getItem(KEY)){ askKey(); throw new Error("no_key"); }
+      try { stream = await navigator.mediaDevices.getUserMedia({audio:true}); }
+      catch { throw new Error("not_granted"); }
+      const type = types.find(t => MediaRecorder.isTypeSupported?.(t));
+      mr = new MediaRecorder(stream, type ? {mimeType:type} : undefined);
+      chunks = [];
+      mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+      mr.onstop = async () => {
+        clearInterval(timer); stream.getTracks().forEach(t => t.stop());
+        const blob = new Blob(chunks, {type: mr.mimeType || type || "audio/mp4"});
+        try { await transcribe(blob); cbS({state:"idle"}); }
+        catch (e) { cbS({state:"idle"}); const m = String(e.message);
+          $("status").textContent = m === "no_key" || m === "bad_key" ? "Lisa OpenAI võti, siis proovi uuesti." : "Väljakirjutamine ebaõnnestus (" + m + "). Proovi uuesti."; }
+      };
+      mr.start(1000);
+      const t0 = Date.now();
+      timer = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); cbP({text: "Salvestan " + Math.floor(s/60) + ":" + String(s%60).padStart(2,"0")}); }, 500);
+      cbS({state:"listening"});
     },
-    stop(){ try { rec && rec.stop(); } catch {} return Promise.resolve(); }
+    stop(){ try { if (mr && mr.state !== "inactive") mr.stop(); } catch {} return Promise.resolve(); }
   };
-  return d;
 }
+function askKey(){ $("keyBox").hidden = false; $("keyIn").value = localStorage.getItem(KEY) || ""; $("keyIn").focus(); }
+$("keySave").addEventListener("click", () => {
+  const v = $("keyIn").value.trim(); if (!v) return;
+  localStorage.setItem(KEY, v); $("keyBox").hidden = true; $("status").textContent = "Võti salvestatud. Vajuta ja räägi"; toast("Võti salvestatud");
+});
+$("keyCancel").addEventListener("click", () => { $("keyBox").hidden = true; });
+$("keyLink").addEventListener("click", askKey);
 
 (async () => {
   try {
@@ -251,10 +292,11 @@ function webDict(){
         ta.scrollTop = ta.scrollHeight;
       });
       dict.onState(({state}) => {
+        if (state === "busy"){ listening = false; $("micBtn").classList.remove("on"); $("status").textContent = "Kirjutan välja…"; $("partial").textContent = ""; return; }
         listening = state === "listening";
         $("micBtn").classList.toggle("on", listening);
         $("micBtn").setAttribute("aria-label", listening ? "Lõpeta" : "Salvesta");
-        $("status").textContent = listening ? "Kuulan… vajuta, et lõpetada" : "Vajuta ja räägi";
+        if (listening || !dict.web || ["Kuulan… vajuta, et lõpetada","Kirjutan välja…"].includes($("status").textContent)) $("status").textContent = listening ? "Kuulan… vajuta, et lõpetada" : "Vajuta ja räägi";
         if (!listening) $("partial").textContent = "";
       });
     } else {
