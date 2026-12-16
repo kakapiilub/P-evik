@@ -3,6 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Päevik">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#13211d">
 <title>Päevik</title>
 <meta name="claude:search" content="Eestikeelne häälpäevik telefonile. Vajutad nuppu, räägid ja vastad kolmele küsimusele: mida tegid ja tunned, kust see tulla võis ja mida teeksid, kui armastaksid ennast tõeliselt. Tume kuusemetsa tooniga rakendus, mis hoiab varasemaid sissekandeid. Voice journal, daily reflection app.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -205,9 +210,37 @@ $("list").addEventListener("click", async ev => {
 
 loadLocal();
 
+function webDict(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return null;
+  let rec = null, cbP = () => {}, cbF = () => {}, cbS = () => {};
+  const d = {
+    onPartial(f){ cbP = f; }, onFinal(f){ cbF = f; }, onState(f){ cbS = f; },
+    start(){
+      return new Promise((res, rej) => {
+        rec = new SR(); rec.lang = "et-EE"; rec.interimResults = true; rec.continuous = true;
+        rec.onstart = () => { cbS({state:"listening"}); res(); };
+        rec.onresult = ev => {
+          let interim = "";
+          for (let i = ev.resultIndex; i < ev.results.length; i++){
+            const r = ev.results[i];
+            if (r.isFinal) cbF({text: r[0].transcript}); else interim += r[0].transcript;
+          }
+          cbP({text: interim});
+        };
+        rec.onerror = e => { cbS({state:"idle"}); rej(new Error(e.error === "not-allowed" ? "not_granted" : e.error)); };
+        rec.onend = () => cbS({state:"idle"});
+        try { rec.start(); } catch (e) { rej(e); }
+      });
+    },
+    stop(){ try { rec && rec.stop(); } catch {} return Promise.resolve(); }
+  };
+  return d;
+}
+
 (async () => {
   try {
-    dict = await claude.use("dictation");
+    dict = (typeof claude !== "undefined" && claude.use) ? await claude.use("dictation") : webDict();
     if (dict){
       dict.onPartial(({text}) => { $("partial").textContent = text || ""; });
       dict.onFinal(({text}) => {
