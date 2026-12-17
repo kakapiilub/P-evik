@@ -65,6 +65,14 @@ textarea{width:100%;flex:1;min-height:200px;background:var(--deep);color:var(--i
 .toast.show{opacity:1}
 .rec[hidden]+textarea{margin-top:28px}
 [hidden]{display:none!important}
+audio{width:100%;display:block;margin-top:8px}
+#clips button{color:var(--acc2);font-size:15px}
+#clips .del{color:var(--acc);margin-left:10px}
+button:disabled{opacity:.5}
+#hint,.privacy{font-size:14px;color:var(--mute)}
+#answer{min-height:110px}
+.mic.on svg{display:none}
+.mic.on:after{content:"";background:currentColor;width:26px;height:26px;border-radius:5px}
 </style>
 </head>
 <body>
@@ -76,9 +84,9 @@ textarea{width:100%;flex:1;min-height:200px;background:var(--deep);color:var(--i
   <section class="hero">
     <div>
       <button class="big" id="startBtn" aria-label="Alusta päevikut">
-        <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>Alusta</span>
+        <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg><span id="startLabel">Alusta</span></span>
       </button>
-      <ol class="qs" id="qList"></ol>
+      <ol class="qs" id="qList"></ol><p class="privacy">Sissekanded jäävad sellesse brauserisse. Brauseri andmete kustutamisel kaovad ka sissekanded.</p>
     </div>
   </section>
   <section>
@@ -90,16 +98,19 @@ textarea{width:100%;flex:1;min-height:200px;background:var(--deep);color:var(--i
 <main id="session" hidden>
   <div class="top">
     <div class="dots" id="dots"><i></i><i></i><i></i></div>
-    <button class="close" id="closeBtn">Katkesta</button>
+    <button class="close" id="closeBtn">Avaleht</button>
   </div>
   <p class="step" id="step"></p>
   <p class="q" id="qText"></p>
   <div class="rec" id="rec">
     <button class="mic" id="micBtn" aria-label="Salvesta"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></button>
-    <span class="status" id="status">Vajuta ja räägi</span>
+    <span class="status" id="status" role="status">Vajuta ja räägi</span>
   </div>
+  <button id="cancel" hidden>Katkesta</button>
+  <div id="clips"></div>
+  <p id="hint" hidden>Kõnetuvastus töötab sinu seadmes. Esimesel korral kulub allalaadimiseks umbes 90 MB. Heli saad salvestada ka ilma tekstita.</p>
   <textarea id="answer" placeholder="Kirjuta siia…"></textarea>
-  <p class="partial" id="partial"></p>
+
   <div class="nav">
     <button class="btn" id="backBtn">Tagasi</button>
     <button class="btn pri" id="nextBtn">Edasi</button>
@@ -116,19 +127,20 @@ textarea{width:100%;flex:1;min-height:200px;background:var(--deep);color:var(--i
 
 <div class="toast" id="toast"></div>
 
+<script src="./audio.js"></script>
 <script>
 {
 const Q = [
   "Mida ma täna tegin ja mida ma tunnen?",
-  "Kust see võis tulla?",
-  "Kui ma ennast tõeliselt armastaksin, mida ma teeksin?"
+  "Millest see tunne võib tulla?",
+  "Mida ma teeksin, kui ma ennast tõeliselt armastaksin?"
 ];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = (t, o) => new Date(t).toLocaleDateString("et-EE", o);
 const LS = "paevik-entries";
 
-let entries = [], step = 0, answers = ["", "", ""], dict = null, listening = false, db = null, col = null;
+let entries = [], step = 0;
 
 $("today").textContent = fmt(Date.now(), {weekday:"long", day:"numeric", month:"long"});
 $("qList").innerHTML = Q.map((q, i) => `<li><b>${i + 1}</b>${esc(q)}</li>`).join("");
@@ -139,122 +151,221 @@ function show(id){ for (const m of ["home","session","fin"]) $(m).hidden = m !==
 
 function renderList(){
   const el = $("list");
+  clearPlayers(el);
   if (!entries.length){ el.innerHTML = '<p class="empty">Siin pole veel midagi. Alusta esimese sissekandega.</p>'; return; }
-  el.innerHTML = entries.slice().sort((a,b) => b.t - a.t).map(e => `
+  el.innerHTML = entries.sort((a,b) => b.t - a.t).map(e => `
     <details class="entry">
       <summary>${esc(fmt(e.t, {weekday:"long", day:"numeric", month:"long"}))}<span>${esc(new Date(e.t).toLocaleTimeString("et-EE",{hour:"2-digit",minute:"2-digit"}))}</span></summary>
-      ${Q.map((q,i) => `<h4>${esc(q)}</h4><p>${esc(e.a?.[i] || "—")}</p>`).join("")}
+      ${Q.map((q,i) => `<h4>${esc(q)}</h4><p>${esc(e.a?.[i] || (e.clips?.[i]?.length ? "" : "—"))}</p>`).join("")}
       <button class="del" data-id="${esc(e.id)}">Kustuta</button>
     </details>`).join("");
-}
-
-function loadLocal(){ try { entries = JSON.parse(localStorage.getItem(LS) || "[]"); } catch { entries = []; } renderList(); }
-function saveLocal(){ try { localStorage.setItem(LS, JSON.stringify(entries)); } catch {} }
-
-function setStep(i){
-  step = i;
-  $("step").textContent = `Küsimus ${i + 1} / 3`;
-  $("qText").textContent = Q[i];
-  $("answer").value = answers[i];
-  $("partial").textContent = "";
-  $("backBtn").textContent = i ? "Tagasi" : "Katkesta";
-  $("nextBtn").textContent = i === 2 ? "Salvesta" : "Edasi";
-  [...$("dots").children].forEach((d, k) => d.classList.toggle("on", k <= i));
-}
-
-async function stopRec(){ if (dict && listening){ try { await dict.stop(); } catch {} } }
-
-function startSession(){
-  answers = ["", "", ""];
-  setStep(0);
-  show("session");
-}
-
-$("startBtn").addEventListener("click", startSession);
-$("closeBtn").addEventListener("click", async () => { await stopRec(); show("home"); });
-$("homeBtn").addEventListener("click", () => show("home"));
-
-$("answer").addEventListener("input", e => { answers[step] = e.target.value; });
-
-$("micBtn").addEventListener("click", () => {
-  if (!dict){ $("status").textContent = "Siin pole häälsalvestus saadaval. Kasuta klaviatuuri mikrofoni või kirjuta."; return; }
-  if (listening){ dict.stop().catch(() => {}); return; }
-  dict.start().catch(err => {
-    const r = String(err?.message || err);
-    $("status").textContent = r.includes("not_granted") ? "Mikrofon pole lubatud. Luba see Safari seadetes." : "Ei saanud alustada (" + r + ").";
+  [...el.children].forEach((details,n)=>{
+    details.ontoggle=()=>{
+      if(!details.open){
+        clearPlayers(details);
+        details.querySelectorAll("p > div").forEach(row=>row.remove());
+        return;
+      }
+      details.querySelectorAll("p").forEach((p,i)=>{
+        for(const key of entries[n].clips?.[i]||[]) p.append(player(key,false));
+      });
+    };
   });
-});
+}
 
-$("backBtn").addEventListener("click", async () => {
-  await stopRec();
-  if (step) setStep(step - 1); else show("home");
-});
-
-$("nextBtn").addEventListener("click", async () => {
-  await stopRec();
-  answers[step] = $("answer").value;
-  if (step < 2){ setStep(step + 1); return; }
-  if (!answers.some(a => a.trim())){ toast("Vasta vähemalt ühele küsimusele."); return; }
-  const e = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), a: answers.slice() };
-  entries.push(e); saveLocal(); renderList();
-  show("fin");
-  if (col){ try { await col.doc(e.id).set(e); } catch { toast("Pilve ei õnnestunud salvestada, hoitud selles seadmes."); } }
-});
-
-$("list").addEventListener("click", async ev => {
-  const b = ev.target.closest(".del"); if (!b) return;
-  if (b.dataset.sure !== "1"){ b.dataset.sure = "1"; b.textContent = "Kindel? Vajuta uuesti"; return; }
-  const id = b.dataset.id;
-  entries = entries.filter(x => x.id !== id); saveLocal(); renderList();
-  if (col){ try { await col.doc(id).delete(); } catch {} }
-});
-
-loadLocal();
-
-
-(async () => {
-  try {
-    dict = (typeof claude !== "undefined" && claude.use) ? await claude.use("dictation") : null;
-    if (dict){
-      dict.onPartial(({text}) => { $("partial").textContent = text || ""; });
-      dict.onFinal(({text}) => {
-        if (!text) return;
-        const ta = $("answer");
-        ta.value = (ta.value.trim() ? ta.value.trimEnd() + " " : "") + text.trim();
-        answers[step] = ta.value; $("partial").textContent = "";
-        ta.scrollTop = ta.scrollHeight;
-      });
-      dict.onState(({state}) => {
-        if (state === "busy"){ listening = false; $("micBtn").classList.remove("on"); $("status").textContent = "Kirjutan välja…"; $("partial").textContent = ""; return; }
-        listening = state === "listening";
-        $("micBtn").classList.toggle("on", listening);
-        $("micBtn").setAttribute("aria-label", listening ? "Lõpeta" : "Salvesta");
-        if (listening || !dict.web || ["Kuulan… vajuta, et lõpetada","Kirjutan välja…"].includes($("status").textContent)) $("status").textContent = listening ? "Kuulan… vajuta, et lõpetada" : "Vajuta ja räägi";
-        if (!listening) $("partial").textContent = "";
-      });
-    } else {
-      $("rec").hidden = true;
-    }
-  } catch { dict = null; $("rec").hidden = true; }
-})();
-
-(async () => {
-  try {
-    db = await claude.use("db");
-    const user = await claude.use("user");
-    if (!db || !user) return;
-    const uid = await user.id();
-    col = db.collection("data/users/" + uid);
-    col.onSnapshot(snap => {
-      const remote = snap.docs.map(d => d.data()).filter(x => x && x.id);
-      const ids = new Set(remote.map(x => x.id));
-      const localOnly = entries.filter(x => !ids.has(x.id));
-      if (!snap.metadata?.fromCache) for (const x of localOnly) col.doc(x.id).set(x).catch(() => {});
-      entries = remote.map(x => ({...x})).concat(localOnly);
-      saveLocal(); renderList();
-    }, () => {});
-  } catch {}
-})();
+const draftKey = "paevik-draft";
+let draft, stop, timer, worker, busy = false;
+const statusLine = $("status");
+const urls = new Map();
+function persist(){
+  try { localStorage.setItem(draftKey, JSON.stringify(draft)); return true; }
+  catch { statusLine.textContent = "Mustandit ei saanud salvestada. Kontrolli vaba ruumi."; return false; }
+}
+function setBusy(value){
+  busy = value;
+  for(const id of ["micBtn","backBtn","nextBtn","closeBtn"]) $(id).disabled = value;
+  for(const b of $("clips").querySelectorAll("button")) b.disabled = value;
+}
+function clearPlayers(root){
+  for(const a of root.querySelectorAll("audio")){
+    a.pause();
+    if(urls.has(a)) URL.revokeObjectURL(urls.get(a));
+    urls.delete(a);
+  }
+}
+function player(key, editable){
+  const row = document.createElement("div");
+  const audio = document.createElement("audio");
+  audio.controls = true;
+  audio.preload = "metadata";
+  row.append(audio);
+  journalAudio.get(key).then(blob=>{
+    if(!blob) throw Error();
+    if(!row.isConnected) return;
+    audio.src = URL.createObjectURL(blob);
+    urls.set(audio,audio.src);
+  }).catch(()=>audio.replaceWith("Salvestist ei leitud."));
+  if(editable){
+    const transcribe = document.createElement("button"), remove = document.createElement("button");
+    transcribe.textContent = "Muuda tekstiks";
+    transcribe.onclick = ()=>convert(key);
+    remove.textContent = "Kustuta salvestis";
+    remove.className = "del";
+    remove.onclick = async ()=>{
+      if(busy || !confirm("Kas kustutan selle salvestise?")) return;
+      draft.clips[step] = draft.clips[step].filter(k=>k!==key);
+      if(persist()) await journalAudio.remove(key).catch(()=>toast("Helifaili kustutamine ebaõnnestus."));
+      setStep(step);
+    };
+    row.append(transcribe,remove);
+  }
+  return row;
+}
+function setStep(i){
+  step = draft.step = i;
+  $("step").textContent = `Küsimus ${i+1} / 3`;
+  $("qText").textContent = Q[i];
+  $("answer").value = draft.a[i];
+  $("backBtn").textContent = i ? "Tagasi" : "Avaleht";
+  $("nextBtn").textContent = i === 2 ? "Salvesta" : "Edasi";
+  [...$("dots").children].forEach((d,k)=>d.classList.toggle("on",k<=i));
+  clearPlayers($("clips"));
+  $("clips").replaceChildren(...draft.clips[i].map(k=>player(k,true)));
+  $("hint").hidden = !draft.clips[i].length;
+  statusLine.textContent = draft.clips[i].length ? "Lisa uus salvestis" : "Vajuta ja räägi";
+  persist();
+}
+function home(){
+  clearPlayers($("clips"));
+  $("startLabel").textContent = draft ? "Jätka" : "Alusta";
+  show("home");
+}
+$("startBtn").onclick = ()=>{
+  for(const a of $("list").querySelectorAll("audio")) a.pause();
+  draft ??= {id:crypto.randomUUID(), a:["","",""], clips:[[],[],[]], step:0};
+  show("session");
+  setStep(draft.step);
+};
+$("closeBtn").onclick = ()=>{
+  if(!persist()) return;
+  home();
+};
+$("homeBtn").onclick = home;
+$("answer").oninput = e=>{ draft.a[step]=e.target.value; persist(); };
+$("backBtn").onclick = ()=>step ? setStep(step-1) : $("closeBtn").click();
+$("micBtn").onclick = async ()=>{
+  if(stop){
+    $("micBtn").disabled=true;
+    stop();
+    return;
+  }
+  if(busy) return;
+  setBusy(true);
+  for(const a of $("clips").querySelectorAll("audio")) a.pause();
+  statusLine.textContent = "Ootan mikrofoni luba…";
+  function reset(){
+    clearInterval(timer);
+    stop=null;
+    $("micBtn").classList.remove("on");
+    $("micBtn").setAttribute("aria-label","Alusta salvestamist");
+    setBusy(false);
+  }
+  function failed(err){
+    reset();
+    statusLine.textContent = err?.name==="NotAllowedError" ? "Luba Safaris sellel lehel mikrofoni kasutada." : "Salvestamine ebaõnnestus. Proovi uuesti või kirjuta vastus.";
+  }
+  try{
+    stop = await journalAudio.record(async blob=>{
+      clearInterval(timer);
+      $("micBtn").disabled=true;
+      statusLine.textContent="Salvestan…";
+      try{
+        const key=crypto.randomUUID();
+        if(!blob.size) throw Error();
+        await journalAudio.put(key,blob);
+        draft.clips[step].push(key);
+        setStep(step);
+      }catch{ statusLine.textContent="Heli ei saanud salvestada. Kontrolli vaba ruumi."; }
+      finally{ reset(); }
+    },failed);
+    $("micBtn").disabled=false;
+    $("micBtn").classList.add("on");
+    $("micBtn").setAttribute("aria-label","Lõpeta salvestamine");
+    const start=Date.now();
+    const tick=()=>{
+      const s=Math.floor((Date.now()-start)/1000);
+      statusLine.textContent=`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")} · Vajuta lõpetamiseks`;
+    };
+    tick(); timer=setInterval(tick,500);
+  }catch(err){ failed(err); }
+};
+async function convert(key){
+  if(busy) return;
+  setBusy(true);
+  statusLine.textContent="Valmistan heli ette…";
+  const cancel=$("cancel");
+  cancel.hidden=false;
+  let active=true;
+  function finish(msg,terminate=true){
+    if(!active) return;
+    active=false;
+    if(terminate){worker?.terminate(); worker=null;}
+    cancel.hidden=true;
+    statusLine.textContent=msg;
+    setBusy(false);
+  }
+  cancel.onclick=()=>finish("Salvestis jäi alles.");
+  const fail=()=>finish("Tekstiks muutmine ebaõnnestus. Salvestis jäi alles.");
+  try{
+    const samples=await journalAudio.decode(await journalAudio.get(key));
+    if(!active) return;
+    worker ??= new Worker("./transcribe.js",{type:"module"});
+    worker.onerror=fail;
+    worker.onmessage=({data})=>{
+      if(!active) return;
+      if(data.error) return fail();
+      if(data.progress){statusLine.textContent=data.progress; return;}
+      if(!data.text?.trim()) return finish("Kõnet ei tuvastatud. Salvestis jäi alles.",false);
+      const field=$("answer");
+      draft.a[step]=field.value=[field.value.trimEnd(),data.text.trim()].filter(Boolean).join(" ");
+      finish("Kontrolli teksti ja paranda vajadusel.",false);
+      persist();
+    };
+    worker.postMessage(samples,[samples.buffer]);
+  }catch{fail();}
+}
+$("nextBtn").onclick=()=>{
+  if(step<2) return setStep(step+1);
+  if(!draft.a.some(v=>v.trim()) && !draft.clips.flat().length) return toast("Vasta vähemalt ühele küsimusele.");
+  try{
+    entries=JSON.parse(localStorage.getItem(LS)||"[]").filter(e=>e.id!==draft.id);
+    entries.push({...draft,t:Date.now()});
+    localStorage.setItem(LS,JSON.stringify(entries));
+    localStorage.removeItem(draftKey);
+  }catch{toast("Salvestamine ebaõnnestus. Kontrolli vaba ruumi."); return;}
+  draft=null;
+  clearPlayers($("clips"));
+  worker?.terminate(); worker=null;
+  renderList(); show("fin");
+};
+$("list").onclick=async ev=>{
+  const b=ev.target.closest(".del"); if(!b) return;
+  if(!confirm("Kas kustutan sissekande koos salvestistega?")) return;
+  try{
+    const current=JSON.parse(localStorage.getItem(LS)||"[]");
+    const old=current.find(e=>e.id===b.dataset.id);
+    entries=current.filter(e=>e.id!==b.dataset.id);
+    localStorage.setItem(LS,JSON.stringify(entries));
+    renderList();
+    await Promise.all((old?.clips||[]).flat().map(k=>journalAudio.remove(k)));
+  }catch{toast("Kustutamine ebaõnnestus.");}
+};
+try{
+  entries=JSON.parse(localStorage.getItem(LS)||"[]");
+  draft=JSON.parse(localStorage.getItem(draftKey)||"null");
+  if(entries.some(e=>e.id===draft?.id)) draft=null;
+  renderList(); home();
+}catch{toast("Päeviku avamine ebaõnnestus.");}
 }
 </script>
 </body>
